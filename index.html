@@ -1,0 +1,933 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>粒子星云 - 沉浸式互动</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Microsoft YaHei', sans-serif; user-select: none; }
+        #canvas-container { width: 100vw; height: 100vh; position: absolute; top: 0; left: 0; z-index: 1; }
+        
+        /* UI 面板 */
+        #ui-panel {
+            position: absolute; right: 20px; top: 20px; width: 280px;
+            background: rgba(20, 20, 30, 0.7);
+            backdrop-filter: blur(10px);
+            border-radius: 15px; border: 1px solid rgba(255,255,255,0.1);
+            padding: 20px; box-sizing: border-box; color: white; z-index: 10;
+        }
+        
+        button {
+            width: 100%; padding: 10px; margin-bottom: 8px;
+            background: rgba(255, 255, 255, 0.1); border: none; border-radius: 6px;
+            color: white; cursor: pointer; transition: 0.2s; font-size: 14px;
+        }
+        button:hover { background: rgba(255, 170, 0, 0.8); color: black; }
+        button.active { background: #ffaa00; color: black; font-weight: bold; }
+
+        input[type="text"] {
+            width: 100%; padding: 10px; background: rgba(0,0,0,0.3);
+            border: 1px solid #444; color: white; border-radius: 6px; box-sizing: border-box;
+        }
+        input[type="color"] { width: 100%; height: 40px; border: none; cursor: pointer; }
+
+        #video-preview {
+            position: absolute; bottom: 20px; right: 20px;
+            width: 160px; height: 120px; border-radius: 10px;
+            border: 2px solid #ffaa00; transform: scaleX(-1); opacity: 0.7; z-index: 10;
+        }
+
+        /* 状态提示 */
+        #mode-hint {
+            position: absolute; top: 10%; left: 50%; transform: translateX(-50%);
+            color: rgba(255, 255, 255, 0.6); font-size: 16px; letter-spacing: 2px;
+            pointer-events: none; z-index: 5; text-shadow: 0 0 5px black;
+            transition: opacity 0.5s;
+        }
+
+        /* 选中高亮提示 */
+        #selection-hint {
+            position: absolute; bottom: 150px; left: 50%; transform: translateX(-50%);
+            text-align: center; display: none; z-index: 20;
+        }
+        #selection-name {
+            font-size: 40px; font-weight: bold; color: #ffaa00;
+            text-shadow: 0 0 20px rgba(255, 170, 0, 0.8);
+            margin-bottom: 10px;
+        }
+        #selection-action {
+            font-size: 18px; color: #00ff00; font-weight: bold;
+        }
+        
+        /* 双手确认进度条 */
+        #confirm-progress-container {
+            width: 200px; height: 6px; background: rgba(255,255,255,0.2);
+            border-radius: 3px; margin: 0 auto; overflow: hidden;
+            display: none; /* 默认隐藏 */
+        }
+        #confirm-progress-bar {
+            width: 0%; height: 100%; background: #00ff00; transition: width 0.1s linear;
+        }
+
+        #message-overlay { display: none !important; }
+        #loading {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: black; color: #ffaa00; display: flex;
+            justify-content: center; align-items: center; z-index: 99; font-size: 20px;
+        }
+        /* 1. 新增开关按钮的样式 */
+       /* === 修复后的开关按钮样式 === */
+        #ui-toggle-btn {
+            /* 核心修复：强制宽度自动适应内容，不再是 100% */
+            width: auto !important; 
+            
+            /* 位置：固定在右上角 */
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            
+            /* 层级：保证在所有元素最上面 */
+            z-index: 2000; 
+            
+            /* 外观美化：半透明的小胶囊形状 */
+            background: rgba(255, 255, 255, 0.1);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            color: rgba(255, 255, 255, 0.8);
+            padding: 8px 15px;
+            border-radius: 30px; /* 圆角更大 */
+            font-size: 14px;
+            cursor: pointer;
+            backdrop-filter: blur(5px);
+            transition: all 0.3s ease;
+        }
+
+        #ui-toggle-btn:hover {
+            background: rgba(255, 170, 0, 0.8);
+            color: black;
+            transform: scale(1.05); /* 悬停微微放大 */
+        }
+
+        /* 面板隐藏时的位置微调 (可选) */
+        #ui-panel {
+            top: 70px; /* 给上面的按钮留出空间 */
+            transition: transform 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275), opacity 0.4s ease;
+        }
+
+        #ui-panel.collapsed {
+            transform: translateX(120%);
+            opacity: 0;
+            pointer-events: none;
+        }
+        
+    </style>
+    
+</head>
+<body>
+
+    <div id="loading">正在初始化系统...</div>
+    <div id="canvas-container"></div>
+    <video id="input-video" style="display:none"></video>
+    <canvas id="video-preview"></canvas>
+    
+    <div id="mode-hint">✨ 星球模式：左右旋转 | 上下缩放</div>
+
+    <div id="selection-hint">
+        <div id="selection-name">张三</div>
+        <div id="selection-action">🙌 请举起双手确认</div>
+        <div id="confirm-progress-container">
+            <div id="confirm-progress-bar"></div>
+        </div>
+    </div>
+    <button id="ui-toggle-btn">👁️ 隐藏面板</button>
+
+    <div id="ui-panel">
+        <h2>控制面板</h2>
+        <div style="margin-bottom:15px; font-size:12px; color:#aaa;">
+            当前状态: <span id="status-text" style="color:#ffaa00">星球漫游</span>
+        </div>
+        <div class="control-group">
+            <button onclick="changeShape('sphere')" class="active" id="btn-sphere">🪐 土星</button>
+            <button onclick="changeShape('heart')" id="btn-heart">❤️ 爱心</button>
+            <button onclick="changeShape('flower')" id="btn-flower">🌸 花朵</button>
+        </div>
+        <div class="control-group">
+            <input type="text" id="search-input" placeholder="输入姓名">
+            <button onclick="searchFromInput()" style="margin-top:5px">🔍 搜索</button>
+        </div>
+        <div class="control-group">
+            <label>粒子颜色</label>
+            <input type="color" id="color-picker" value="#ffaa00">
+        </div>
+        <div class="control-group">
+            <button onclick="toggleFullScreen()">⛶ 全屏</button>
+        </div>
+    </div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+        // ================= 数据 =================
+        const studentsData = {
+            "张博熙": "鹏北海 凤朝阳\n又携书剑路茫茫\n明年此日青云去\n却笑人间举子忙",
+            "彭钰诚": "六月超常发挥，七月查询理想成绩，九月远赴下一场山海。",
+            "刘泽": "桃花直透三层浪，桂子高攀第一枝！",
+            "夏禹成": "愿你合上笔盖的那一刻，有着侠客收剑入鞘般的骄傲！",
+            "毛晨州": "愿祝君如此山水\n滔滔岌岌风云起",
+            "吴婷婷": "婷婷而立，笔下生花\n祝君好运，天天开心！",
+            "郭依宸": "依心而行，宸光万丈\n稳操胜券不慌张！",
+            "陈昱廷": "你在追光，光与你同行，高考加油，一举夺魁！",
+            "夏榆荃": "加油喔，别太紧张，和之前一样，这只是你漫长人生中的一个普普通通的夏天~",
+            "汤奥鸣": "我希望你的成绩能照亮整个夏天和青春\n带着你的期许，去见从未见过的风景！",
+            "杨子轩": "子衿风华，轩昂赴考，笔落生花稳拿高分！",
+            "朱宇航": "苦尽甘来的那一天，山河星月都做贺礼",
+            "胡嘉俊": "六月好事正酿，愿君如愿以偿",
+            "陈思涵": "事事千帆过，前方终会是温柔和月光",
+            "吴萌萌": "待到雨散看天青\n守得云开见月明",
+            "吕晨曦": "晨曦破雾，前程似锦，笔锋所向皆是星光！",
+            "李佳滢": "愿你不负十二年寂寥，万事兴喜如潮",
+            "饶煜鹏": "希君生羽翼\n一化北溟鱼！",
+            "干语溪": "披星戴月走过的路\n最终将会繁花遍地",
+            "洪子尧": "没有人知道结果会怎样\n尘埃落定前，请拼劲全力",
+            "胡洋鸣": "我觉君非池中物，咫尺蛟龙云雨。",
+            "陈楚恒": "愿你以渺小启程\n以伟大结尾",
+            "周梦涵": "少年有梦\n不应止于心动\n更要付诸行动",
+            "陶家辉": "加油！\n这一刻你比任何时候\n都更接近理想！",
+            "杜文博": "纵有千古，横有八荒\n前途似海，来日方长！",
+            "宋兰馨": "期待你，沉着冷静，稳扎稳打！\n祝愿你，文思泉涌，势如破竹！",
+            "邹雨轩": "愿君笔落惊鸿，登科折桂揽明月。",
+            "范颖乔": "夏天的惊喜是晚霞、汽水、冰西瓜\n以及努力后的那句“我当然可以！”",
+            "陶铎": "锲而不舍拼搏至今的你\n值得所有掌声！",
+            "张昊鑫": "十载寒窗凝志气，今朝执笔写传奇，愿得佳绩，金榜题名！",
+            "张沐兮": "沐光而行，兮然从容，笔锋所至皆是坦途！",
+            "刘可欢": "可揽星河，欣逢胜景，“buff 拉满” 超常发挥！",
+            "宋米杨": "愿你挥毫，横扫千军之势，愿你搁笔，静享云淡风轻。",
+            "柯俊": "胸藏文墨，静对考卷从容答；笔走龙蛇，喜看题名灿烂归。",
+            "范家信": "文字铿锵，心之所向，乘风破浪，万里翱翔！",
+            "张梓津": "愿落笔生花，梦想成真！盼乘风破浪，折桂蟾宫！",
+            "李演": "当下埋首题海间，何惧风浪，来日蟾宫折桂日，定有君名。",
+            "洪子涵": "你笔尖流淌着破茧成蝶的力量，绽放出惊艳岁月的耀眼锋芒！",
+            "王炎": "愿你以微光启程，以璀璨收官，拼搏的彼岸是星河长明。",
+            "熊振宇": "以梦为马，不负韶华！愿你高考超常发挥，一举夺魁！",
+            "蔡睿": "星光不问赶路人\n时光不负有心人！",
+            "范咏琅": "放松心态，你是最棒的！相信自己，高考一定行！",
+            "张鑫标": "你的每一份努力，都将在考场上绽放光芒，加油！",
+            "周子安": "稳住心态，细心审题，你一定能发挥出最佳水平！高考顺利！",
+            "何林峰": "相信自己付出的汗水，它们终将浇灌出成功的花朵！",
+            "周子越": "高考只是人生一站，放平心态，享受过程，结果定会如意！",
+            "李博康": "愿你笔下流淌的\n都是智慧与努力的结晶！",
+            "张楷博": "愿你考的全会，蒙的全对，答题卡填满的都是运气和实力！",
+            "王梓进": "愿你笔下生风，思路如电，轻松拿下每一道题！",
+            "刘弈涵": "考的都会是努力的回响，答的都对是实力的绽放！加油！",
+            "阮凌云": "带上你的“最强大脑”，去征服高考这座“小山丘”吧！",
+            "夏诗晨": "锦鲤已转发，高分喷雾已备好，就等你凯旋啦！",
+            "聂宁": "厚积薄发，一鸣惊人！祝高考顺利，超常发挥！",
+            "李清妍": "笔下乾坤大，胸中日月长！祝高考顺利，金榜题名！",
+            "吕馨兰": "奋斗的青春最美丽！\n愿你无悔拼搏",
+            "朱艺馨": "你的努力\n配得上所有的好运气！",
+            "邵可欣": "这段拼搏的岁月\n终将成为你人生最闪亮的勋章！\n加油！",
+            "田威威": "愿你提笔高考征战四方\n愿你合笔谈笑清风无恙！",
+            "胡子轩": "全力以赴，无愧于心！你就是最闪耀的那颗星！高考加油！",
+            "徐烨": "知识就是力量！\n安琪拉说的",
+            "张馨书": "愿你带着微笑走进考场，带着自信交上答卷！祝你成功！",
+            "张家庆": "你的未来，由你此刻书写！\n加油，去创造属于你的辉煌！",
+            "张诗瑶": "你能去的地方\n一定会带给你意想不到的惊喜\n加油喔！",
+            "吕俊之": "盼尔等砚池翻浪，锦句天成\n踏破云梯，折取月宫桂香！",
+            "陈欣卓": "愿君胸有丘壑\n所向披靡 光彩夺目\n未来可期！",
+            "陈俊睿": "披星戴月坚持至今的人\n值得所有赞美",
+            "程博": "翻山越岭踏过的路\n终将会铺满繁花\n愿每一步坚持都通向理想！",
+            "Display": "欢迎来到3D粒子云计算机科普展！"
+        };
+
+        // ================= 全局变量 =================
+        let scene, camera, renderer, composer;
+        let particles, particleGeo;
+        let nameCloudGroup; 
+        let nameSprites = []; 
+        let positions, targetPositions; 
+        let colors, sizes;
+        const PARTICLE_COUNT = 15000;
+        let currentShape = 'sphere';
+        let clock = new THREE.Clock();
+
+        // 交互状态
+        let interactionState = {
+            zoom: 200, 
+            cameraAngle: 0,      // 摄像机旋转角度 (星球模式用)
+            nameGroupAngle: 0,   // 名字云旋转角度 (选择模式用)
+            spread: 0, 
+            inputDeltaX: 0,      // 这一帧的输入偏移量
+            twoHandsDetected: false,
+            confirmProgress: 0   // 确认进度 0~100
+        };
+        
+        // 模式判断阈值
+        const SELECTION_ZOOM_THRESHOLD = 100; 
+
+        // 初始化
+        init();
+        initMediaPipe();
+        initMouseControl();
+        animate();
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x000000, 0.002);
+
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 1, 1000);
+            camera.position.z = 200;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.toneMapping = THREE.ReinhardToneMapping;
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            const renderScene = new RenderPass(scene, camera);
+            const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+            bloomPass.threshold = 0; bloomPass.strength = 1.2; bloomPass.radius = 0.5;
+
+            composer = new EffectComposer(renderer);
+            composer.addPass(renderScene);
+            composer.addPass(bloomPass);
+
+            createParticles();
+            createNameCloud(); 
+
+            const ambientLight = new THREE.AmbientLight(0x404040);
+            scene.add(ambientLight);
+
+            document.getElementById('loading').style.display = 'none';
+            window.addEventListener('resize', onWindowResize);
+            document.getElementById('color-picker').addEventListener('input', (e) => updateParticleColor(e.target.value));
+            
+            // 点击事件也保留，方便直接点
+            window.addEventListener('pointerdown', onDocumentMouseDown);
+
+            window.changeShape = changeShape;
+            window.searchFromInput = searchFromInput;
+            window.toggleFullScreen = toggleFullScreen;
+        }
+
+        // ================= 名字云逻辑 (带状分布) =================
+        function createNameCloud() {
+            nameCloudGroup = new THREE.Group();
+            scene.add(nameCloudGroup);
+
+            const names = Object.keys(studentsData).filter(n => n !== 'Display');
+            const radius = 130; 
+            
+            // 重点修改：只分布在中间的条带区域
+            // phi 的范围控制上下位置。PI/2 是赤道。
+            // 我们取 PI/2 ± 0.3 的范围
+            const bandWidth = 0.2; // 条带宽度
+
+            names.forEach((name, i) => {
+                // 均匀分布在条带上
+                const yRatio = (Math.random() - 0.5) * bandWidth; // -0.2 ~ 0.2
+                const phi = Math.PI / 2 + yRatio;
+                
+                // 水平方向(Theta)均匀分布
+                const theta = (i / names.length) * Math.PI * 2; 
+
+                const x = radius * Math.cos(theta) * Math.sin(phi);
+                const y = radius * Math.sin(theta) * Math.sin(phi); // y 会比较小
+                const z = radius * Math.cos(phi); // 这里的公式如果是球坐标，z对应极轴? 
+                // ThreeJS 默认 Y 是上。
+                // 球坐标转笛卡尔 (Y轴向上):
+                // x = r * sin(phi) * cos(theta)
+                // y = r * cos(phi)  <-- 我们限制 phi 在 PI/2 附近，所以 cos(phi) 接近 0
+                // z = r * sin(phi) * sin(theta)
+                
+                // 重新修正坐标计算以符合 Y 轴向上的习惯:
+                const posX = radius * Math.sin(phi) * Math.cos(theta);
+                const posY = radius * Math.cos(phi) * 1; // *3 拉伸一下Y让它错落一点
+                const posZ = radius * Math.sin(phi) * Math.sin(theta);
+
+                const sprite = createTextSprite(name);
+                sprite.position.set(posX, posY, posZ);
+                sprite.userData = { name: name }; 
+                nameCloudGroup.add(sprite);
+                nameSprites.push(sprite);
+            });
+            
+            nameCloudGroup.visible = true; 
+        }
+
+        function createTextSprite(text) {
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            canvas.width = 256; canvas.height = 128;
+            ctx.fillStyle = 'rgba(0,0,0,0)'; 
+            ctx.fillRect(0,0,256,128);
+            ctx.font = 'bold 60px "Microsoft YaHei"';
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.shadowColor = "rgba(0,0,0,0.8)"; ctx.shadowBlur = 4;
+            ctx.fillStyle = 'white'; ctx.fillText(text, 128, 64);
+
+            const texture = new THREE.CanvasTexture(canvas);
+            const material = new THREE.SpriteMaterial({ map: texture, transparent: true, opacity: 0 });
+            const sprite = new THREE.Sprite(material);
+            sprite.scale.set(15, 7.5, 1);
+            return sprite;
+        }
+
+        function onDocumentMouseDown(event) {
+            if (currentShape !== 'sphere' || !nameCloudGroup.visible) return;
+            // 简单的点击逻辑
+            const mouse = new THREE.Vector2();
+            mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+            const raycaster = new THREE.Raycaster();
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObjects(nameSprites);
+            if (intersects.length > 0) {
+                triggerStudentDisplay(intersects[0].object.userData.name);
+            }
+        }
+
+        function triggerStudentDisplay(name) {
+            const msg = studentsData[name] || "祝前程似锦！";
+            currentShape = 'text';
+            particles.rotation.y = 0;
+            interactionState.cameraAngle = 0; // 归位
+            calculateTextTargets(name, msg);
+            nameCloudGroup.visible = false;
+            document.getElementById('selection-hint').style.display = 'none';
+            interactionState.confirmProgress = 0; // 重置进度
+            document.getElementById('mode-hint').innerText = "✨ 文字展示模式";
+        }
+        
+        function searchFromInput() {
+             const nameInput = document.getElementById('search-input');
+             const name = nameInput.value.trim();
+             if(name) triggerStudentDisplay(name);
+        }
+
+        // ================= 粒子系统 =================
+        function createParticles() {
+            particleGeo = new THREE.BufferGeometry();
+            positions = new Float32Array(PARTICLE_COUNT * 3);
+            targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+            colors = new Float32Array(PARTICLE_COUNT * 3);
+            sizes = new Float32Array(PARTICLE_COUNT);
+            const baseColor = new THREE.Color(0xffaa00);
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                positions[i * 3] = (Math.random() - 0.5) * 500;
+                positions[i * 3 + 1] = (Math.random() - 0.5) * 500;
+                positions[i * 3 + 2] = (Math.random() - 0.5) * 500;
+                colors[i * 3] = baseColor.r;
+                colors[i * 3 + 1] = baseColor.g;
+                colors[i * 3 + 2] = baseColor.b;
+                sizes[i] = Math.random() * 2;
+            }
+            particleGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            particleGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+            particleGeo.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+            const material = new THREE.PointsMaterial({
+                size: 2, vertexColors: true, map: getTexture(),
+                blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.8
+            });
+            particles = new THREE.Points(particleGeo, material);
+            scene.add(particles);
+            calculateSphereTargets();
+        }
+
+        function getTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 32; canvas.height = 32;
+            const ctx = canvas.getContext('2d');
+            const grad = ctx.createRadialGradient(16,16,0,16,16,16);
+            grad.addColorStop(0, 'rgba(255,255,255,1)');
+            grad.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = grad;
+            ctx.fillRect(0,0,32,32);
+            return new THREE.CanvasTexture(canvas);
+        }
+
+        function calculateSphereTargets() {
+            const radius = 60; const ringInner = 80; const ringOuter = 120;
+            const sphereCount = Math.floor(PARTICLE_COUNT * 0.7);
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                if (i < sphereCount) {
+                    const phi = Math.acos(-1 + (2 * i) / sphereCount);
+                    const theta = Math.sqrt(sphereCount * Math.PI) * phi;
+                    const r = radius + (Math.random() - 0.5) * 2; 
+                    targetPositions[i * 3] = r * Math.cos(theta) * Math.sin(phi);
+                    targetPositions[i * 3 + 1] = r * Math.sin(theta) * Math.sin(phi);
+                    targetPositions[i * 3 + 2] = r * Math.cos(phi);
+                } else {
+                    const angle = Math.random() * Math.PI * 2;
+                    const r = ringInner + Math.random() * (ringOuter - ringInner);
+                    targetPositions[i * 3] = r * Math.cos(angle);
+                    targetPositions[i * 3 + 1] = (Math.random() - 0.5) * 5;
+                    targetPositions[i * 3 + 2] = r * Math.sin(angle);
+                    const y = targetPositions[i * 3 + 1]; 
+                    const z = targetPositions[i * 3 + 2];
+                    targetPositions[i * 3 + 1] = y * Math.cos(0.4) - z * Math.sin(0.4);
+                    targetPositions[i * 3 + 2] = y * Math.sin(0.4) + z * Math.cos(0.4);
+                }
+            }
+        }
+
+        function calculateHeartTargets() {
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const t = Math.random() * Math.PI * 2;
+                const x = 16 * Math.pow(Math.sin(t), 3);
+                const y = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+                const scale = 4;
+                targetPositions[i * 3] = x * scale;
+                targetPositions[i * 3 + 1] = y * scale;
+                targetPositions[i * 3 + 2] = (Math.random() - 0.5) * 15;
+            }
+        }
+
+        function calculateFlowerTargets() {
+             for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const angle = Math.random() * Math.PI * 2;
+                const r = 80 * Math.sin(4 * angle); 
+                targetPositions[i * 3] = r * Math.cos(angle);
+                targetPositions[i * 3 + 1] = r * Math.sin(angle);
+                targetPositions[i * 3 + 2] = (Math.random() - 0.5) * 20 + Math.sin(r/10) * 20; 
+             }
+        }
+
+        function calculateTextTargets(name, message) {
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            // [配置1] 画布分辨率：如果字改特别大后变模糊，把这里改大（比如 1600, 1000）
+            const width = 1200;
+            const height = 800; 
+            canvas.width = width; canvas.height = height;
+
+            function wrapText(context, text, x, y, maxWidth, lineHeight) {
+                const paragraphs = text.split('\n');
+                for (let p = 0; p < paragraphs.length; p++) {
+                    let paragraph = paragraphs[p];
+                    let words = paragraph.split('');
+                    let line = '';
+                    for(let n = 0; n < words.length; n++) {
+                        let testLine = line + words[n];
+                        let metrics = context.measureText(testLine);
+                        if (metrics.width > maxWidth && n > 0) {
+                            context.fillText(line, x, y);
+                            line = words[n];
+                            y += lineHeight;
+                        } else { line = testLine; }
+                    }
+                    context.fillText(line, x, y); y += lineHeight; 
+                }
+            }
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = 'rgba(255, 255, 255, 1)';
+            // [配置2] 姓名设置
+            // 修改 '70px' 调整姓名大小
+            // 修改 '250' 调整姓名的垂直位置 (越小越靠上)
+            ctx.font = 'bold 90px "Microsoft YaHei", "SimHei", sans-serif'; 
+            ctx.fillText(name, width / 2, 200); 
+
+            // [配置3] 祝福语设置
+            // 修改 '100px' 调整祝福语大小
+            ctx.font = 'bold 100px "Microsoft YaHei", "SimHei", sans-serif'; 
+
+            // 参数说明：(context, text, x, y, maxWidth, lineHeight)
+            // 修改 '350' 调整祝福语起始垂直位置
+            // 修改 '1000' 是最大宽度，超过这个宽度会自动换行
+            // 修改 '130' 是行间距 (两行文字中间的空隙)
+            wrapText(ctx, message, width / 2, 350, 1000, 130);
+
+            const imageData = ctx.getImageData(0, 0, width, height);
+            const data = imageData.data;
+            const validPoints = [];
+            const step = 4; 
+            for (let y = 0; y < height; y += step) {
+                for (let x = 0; x < width; x += step) {
+                    const index = (y * width + x) * 4;
+                    if (data[index + 3] > 128) { 
+                        validPoints.push({ x: (x - width / 2) * 0.4, y: -(y - height / 2) * 0.4, z: 0 });
+                    }
+                }
+            }
+            const pointsCount = validPoints.length;
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                let tx, ty, tz;
+                if (i < pointsCount) {
+                    const p = validPoints[i]; tx = p.x; ty = p.y; tz = 0;
+                } else {
+                    tx = (Math.random() - 0.5) * 800; ty = (Math.random() - 0.5) * 600; tz = (Math.random() - 0.5) * 200; 
+                }
+                targetPositions[i * 3] = tx; targetPositions[i * 3 + 1] = ty; targetPositions[i * 3 + 2] = tz;
+            }
+        }
+
+        function changeShape(shape) {
+            currentShape = shape;
+            document.querySelectorAll('#ui-panel button').forEach(b => b.classList.remove('active'));
+            const btnId = 'btn-' + shape;
+            if(document.getElementById(btnId)) document.getElementById(btnId).classList.add('active');
+
+            if (shape === 'sphere') {
+                 calculateSphereTargets();
+                 nameCloudGroup.visible = true; 
+                 document.getElementById('mode-hint').innerText = "✨ 星球模式：左右旋转 | 上下缩放";
+            } else {
+                if(shape === 'heart') calculateHeartTargets();
+                else if (shape === 'flower') calculateFlowerTargets();
+                nameCloudGroup.visible = false;
+                document.getElementById('selection-hint').style.display = 'none';
+                document.getElementById('mode-hint').innerText = "✨ 展示模式";
+            }
+        }
+
+        function updateParticleColor(hex) {
+            const color = new THREE.Color(hex);
+            const attr = particleGeo.attributes.color;
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                if (currentShape === 'sphere' && i > PARTICLE_COUNT * 0.7) {
+                     attr.setXYZ(i, 1, 1, 1);
+                } else {
+                     attr.setXYZ(i, color.r, color.g, color.b);
+                }
+            }
+            attr.needsUpdate = true;
+        }
+
+        function toggleFullScreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen();
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const time = clock.getElapsedTime();
+            const positionsArray = particleGeo.attributes.position.array;
+            const spreadFactor = 1 + interactionState.spread * 2; 
+
+            // 1. 粒子运动 (保持不变)
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const px = positionsArray[i * 3];
+                const py = positionsArray[i * 3 + 1];
+                const pz = positionsArray[i * 3 + 2];
+                let tx = targetPositions[i * 3];
+                let ty = targetPositions[i * 3 + 1];
+                let tz = targetPositions[i * 3 + 2];
+
+                if (currentShape === 'text') {
+                    tz += Math.sin(time * 3 + i * 0.1) * 2; 
+                } else {
+                    tx *= spreadFactor; ty *= spreadFactor; tz *= spreadFactor;
+                    tx += Math.sin(time * 2 + i) * 0.5;
+                    ty += Math.cos(time * 1.5 + i) * 0.5;
+                }
+                positionsArray[i * 3] += (tx - px) * 0.08;
+                positionsArray[i * 3 + 1] += (ty - py) * 0.08;
+                positionsArray[i * 3 + 2] += (tz - pz) * 0.08;
+            }
+            particleGeo.attributes.position.needsUpdate = true;
+
+            // 2. 状态逻辑 & 摄像机控制
+            const targetDist = Math.max(50, interactionState.zoom);
+            const isZoomedIn = targetDist < SELECTION_ZOOM_THRESHOLD;
+
+            if (currentShape === 'text') {
+                particles.rotation.y = 0; 
+                // === 修复点：允许在文字模式下旋转摄像机 ===
+                // 如果你想让文字模式也能左右看，加上这行：
+                interactionState.cameraAngle -= interactionState.inputDeltaX * 0.005; 
+                document.getElementById('status-text').innerText = "展示模式";
+                document.getElementById('mode-hint').innerText = "✨ 文字展示模式：左右旋转 | 上下缩放";
+
+            } else if (currentShape === 'sphere') {
+                // 星球模式逻辑
+                if (isZoomedIn) {
+                    interactionState.nameGroupAngle -= interactionState.inputDeltaX * 0.01; 
+                    document.getElementById('status-text').innerText = "选择模式";
+                    document.getElementById('mode-hint').innerText = "✨ 选择模式：左右滑动切换名字 | 双手确认";
+                } else {
+                    interactionState.cameraAngle -= interactionState.inputDeltaX * 0.008; 
+                    interactionState.nameGroupAngle = interactionState.cameraAngle; 
+                    document.getElementById('status-text').innerText = "星球漫游";
+                    document.getElementById('mode-hint').innerText = "✨ 星球模式：左右旋转 | 上下缩放";
+                }
+                
+                nameCloudGroup.rotation.y = interactionState.nameGroupAngle;
+                
+                // 名字云显隐 (亮度调整在这里生效)
+                nameSprites.forEach(sprite => {
+                    // === 修改点：降低亮度 ===
+                    let targetOpacity = isZoomedIn ? 0.45 : 0; 
+                    sprite.material.opacity += (targetOpacity - sprite.material.opacity) * 0.1;
+                });
+                
+                if (isZoomedIn) {
+                    checkCenterSelection();
+                } else {
+                    document.getElementById('selection-hint').style.display = 'none';
+                    interactionState.confirmProgress = 0; 
+                }
+
+                particles.rotation.y += 0.0008;
+            }
+            // else {
+            //     // === 新增：爱心和花朵模式 ===
+            //     // 这里之前是空白的，所以无法旋转。现在加上逻辑：
+                
+            //     // 1. 允许摄像机旋转 (跟星球一样的灵敏度)
+            //     interactionState.cameraAngle -= interactionState.inputDeltaX * 0.008;
+                
+            //     // 2. 允许粒子自转 (可选，增加动感)
+            //     particles.rotation.y += 0.002;
+                
+            //     // 3. 状态提示
+            //     document.getElementById('status-text').innerText = "观赏模式";
+            //     document.getElementById('mode-hint').innerText = "✨ 观赏模式：左右旋转 | 上下缩放";
+                
+            //     // 4. 确保名字环隐藏 (防止逻辑冲突)
+            //     document.getElementById('selection-hint').style.display = 'none';
+            // }
+
+            // === 修复点：摄像机更新逻辑移到最外层，对所有模式生效 ===
+            const camX = targetDist * Math.sin(interactionState.cameraAngle);
+            const camZ = targetDist * Math.cos(interactionState.cameraAngle);
+            
+            // 增加平滑系数 0.02 -> 0.1 让响应更灵敏
+            const smooth = 0.1; 
+            camera.position.x += (camX - camera.position.x) * smooth;
+            camera.position.z += (camZ - camera.position.z) * smooth;
+            camera.position.y += (0 - camera.position.y) * smooth;
+            camera.lookAt(0, 0, 0);
+
+            // 清空输入
+            interactionState.inputDeltaX = 0;
+
+            composer.render();
+        }
+
+        // 磁吸选择 & 确认进度条
+        function checkCenterSelection() {
+            const magnetRadius = 0.2; // 增加一点范围
+            let closestSprite = null;
+            let minDistance = Infinity;
+
+            nameSprites.forEach(sprite => {
+                const worldPos = sprite.position.clone();
+                worldPos.applyMatrix4(nameCloudGroup.matrixWorld);
+                const screenPos = worldPos.project(camera);
+
+                if (screenPos.z < 1) {
+                    // 仅计算 X 轴距离（既然是条带，y轴差异不大，主要看水平对齐）
+                    const distToCenter = Math.abs(screenPos.x); // + Math.abs(screenPos.y)*0.5;
+
+                    if (distToCenter < magnetRadius && distToCenter < minDistance) {
+                        minDistance = distToCenter;
+                        closestSprite = sprite;
+                    }
+                }
+                if (sprite !== closestSprite) {
+                     sprite.scale.set(15, 7.5, 1);
+                     sprite.material.color.setHex(0xffffff);
+                }
+            });
+
+            if (closestSprite) {
+                closestSprite.scale.set(25, 12.5, 1);
+                closestSprite.material.color.setHex(0xffaa00);
+
+                const hintBox = document.getElementById('selection-hint');
+                hintBox.style.display = 'block';
+                document.getElementById('selection-name').innerText = closestSprite.userData.name;
+                document.getElementById('confirm-progress-container').style.display = 'block';
+
+                // 检测确认逻辑
+                if (interactionState.twoHandsDetected) {
+                     // 增加进度
+                     interactionState.confirmProgress += 2; // 约50帧(1秒)充满
+                } else {
+                     // 减少进度
+                     interactionState.confirmProgress -= 5;
+                }
+                // 限制进度范围
+                interactionState.confirmProgress = Math.max(0, Math.min(100, interactionState.confirmProgress));
+                document.getElementById('confirm-progress-bar').style.width = interactionState.confirmProgress + '%';
+
+                if (interactionState.confirmProgress >= 100) {
+                     triggerStudentDisplay(closestSprite.userData.name);
+                }
+
+            } else {
+                document.getElementById('selection-hint').style.display = 'none';
+                interactionState.confirmProgress = 0;
+            }
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // ================= 输入控制 (鼠标 & 手势) =================
+        function initMouseControl() {
+            let isDragging = false;
+            let previousPos = { x: 0, y: 0 };
+            
+            function getClientPos(e) {
+                if (e.touches && e.touches.length > 0) return { x: e.touches[0].clientX, y: e.touches[0].clientY };
+                return { x: e.clientX, y: e.clientY };
+            }
+
+            function onPointerDown(e) { isDragging = true; previousPos = getClientPos(e); }
+            function onPointerUp() { isDragging = false; }
+            
+            function onPointerMove(e) {
+                if (!isDragging) return;
+                const currentPos = getClientPos(e);
+                const deltaX = currentPos.x - previousPos.x;
+                const deltaY = currentPos.y - previousPos.y;
+
+                // 1. 记录输入增量 (在 animate 中处理具体逻辑)
+                interactionState.inputDeltaX += deltaX;
+
+                // 2. 缩放逻辑 (始终有效)
+                // 降低灵敏度
+                interactionState.zoom += deltaY * 0.5; 
+                interactionState.zoom = Math.max(50, Math.min(800, interactionState.zoom));
+
+                previousPos = currentPos;
+            }
+            document.addEventListener('mousedown', onPointerDown);
+            document.addEventListener('mouseup', onPointerUp);
+            document.addEventListener('mousemove', onPointerMove);
+            document.addEventListener('touchstart', onPointerDown, { passive: false });
+            document.addEventListener('touchend', onPointerUp);
+            document.addEventListener('touchmove', onPointerMove, { passive: false });
+        }
+
+        function initMediaPipe() {
+            const videoElement = document.getElementById('input-video');
+            const canvasElement = document.getElementById('video-preview');
+            const canvasCtx = canvasElement.getContext('2d');
+            const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+
+            hands.setOptions({maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.7, minTrackingConfidence: 0.7}); // MaxHands 改为 2
+            hands.onResults(onResults);
+
+            const cameraUtils = new Camera(videoElement, {
+                onFrame: async () => { await hands.send({image: videoElement}); },
+                width: 640, height: 480
+            });
+            cameraUtils.start();
+
+            function onResults(results) {
+                canvasCtx.save();
+                canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+                canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+                
+                // 1. 检测双手
+                if (results.multiHandLandmarks && results.multiHandLandmarks.length >= 2) {
+                    interactionState.twoHandsDetected = true;
+                    // 视觉反馈
+                    document.getElementById('selection-action').style.color = "#fff";
+                    document.getElementById('selection-action').innerText = "✨ 正在确认...";
+                } else {
+                    interactionState.twoHandsDetected = false;
+                    document.getElementById('selection-action').style.color = "#00ff00";
+                    document.getElementById('selection-action').innerText = "🙌 请举起双手确认";
+                }
+
+                if (results.multiHandLandmarks) {
+                    for (const landmarks of results.multiHandLandmarks) {
+                        drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, {color: '#00FF00', lineWidth: 2});
+                        drawLandmarks(canvasCtx, landmarks, {color: '#FF0000', lineWidth: 1});
+                        
+                        // 只用第一只手控制移动/缩放
+                        if (results.multiHandLandmarks.indexOf(landmarks) === 0) {
+                             processHandGestures(landmarks);
+                        }
+                    }
+                }
+                canvasCtx.restore();
+            }
+        }
+
+        function processHandGestures(landmarks) {
+            const wrist = landmarks[0];
+            const middleFingerMCP = landmarks[9];
+            const handSize = Math.sqrt(Math.pow(wrist.x - middleFingerMCP.x, 2) + Math.pow(wrist.y - middleFingerMCP.y, 2));
+
+            // Zoom
+            const tips = [8, 12, 16, 20]; const mcp = [5, 9, 13, 17];
+            let foldedFingers = 0;
+            tips.forEach((tipIdx, i) => { if (dist(landmarks[tipIdx], wrist) < dist(landmarks[mcp[i]], wrist) * 1.1) foldedFingers++; });
+            const isFist = foldedFingers >= 3;
+
+            if (isFist) {
+                if (handSize < 0.15) interactionState.zoom += 4.0; 
+                else interactionState.zoom += 5.0; 
+            } else {
+                if (handSize > 0.25) interactionState.zoom -= 4.0; //2.5
+                else if (handSize > 0.15) interactionState.zoom -= 5.0; //0.75
+            }
+            interactionState.zoom = Math.max(50, Math.min(800, interactionState.zoom));
+
+            // Rotation (通过手的位置来控制 Delta)
+            const handX = landmarks[9].x; 
+            const offsetFromCenter = (handX - 0.5); 
+            
+            // 只有当手偏离中心一定程度才开始旋转，设置一个死区
+            // 设置死区：手在屏幕中心 10% 范围内不触发旋转，防止误触
+            if (Math.abs(offsetFromCenter) > 0.25) {
+                // 将偏移量累加到 inputDeltaX
+                // 注意方向：手往右(x>0.5) -> deltaX > 0 -> 名字云向右转
+                // [参数修改指南]：
+                // 正数 (如 5) = 正常方向
+                // 负数 (如 -5) = 反转方向
+                // 数字绝对值越大 (如 10 或 -10) = 旋转越快
+                interactionState.inputDeltaX += offsetFromCenter * (-10); 
+            }
+        }
+
+        function dist(p1, p2) {
+            return Math.sqrt(Math.pow(p1.x - p2.x, 2) + Math.pow(p1.y - p2.y, 2));
+        }
+        // === UI 面板折叠逻辑 ===
+        const toggleBtn = document.getElementById('ui-toggle-btn');
+        const uiPanel = document.getElementById('ui-panel');
+        let isPanelVisible = true;
+
+        toggleBtn.addEventListener('click', () => {
+            isPanelVisible = !isPanelVisible;
+            
+            if (isPanelVisible) {
+                uiPanel.classList.remove('collapsed');
+                toggleBtn.innerText = "👁️ 隐藏面板";
+                toggleBtn.style.background = "rgba(30, 144, 255, 0.3)"; // 恢复蓝色
+            } else {
+                uiPanel.classList.add('collapsed');
+                toggleBtn.innerText = "⚙️ 设置"; // 变成小齿轮或文字
+                toggleBtn.style.background = "rgba(255, 255, 255, 0.1)"; // 变成低调的灰色
+            }
+        });
+    </script>
+</body>
+</html>
